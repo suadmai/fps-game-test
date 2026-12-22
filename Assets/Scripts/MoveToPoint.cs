@@ -11,6 +11,8 @@ public class MoveToPoint : MonoBehaviour
     [SerializeField, Range(.1f, 3f)] float wheelSensitivity = 1f;
     [SerializeField] LayerMask terrainMask = Physics.DefaultRaycastLayers;
     [SerializeField] bool moveOnStart = true;
+    [SerializeField] Animator companionAnimator;
+    static readonly int Speed = Animator.StringToHash("Speed");
 
     NavMeshAgent agent;
     FirstPersonController player;
@@ -42,6 +44,12 @@ public class MoveToPoint : MonoBehaviour
 
     void Update()
     {
+        if (companionAnimator)
+        {
+            Vector3 velocity = Ready ? agent.velocity : Vector3.zero;
+            velocity.y = 0f;
+            companionAnimator.SetFloat(Speed, velocity.magnitude, .1f, Time.deltaTime);
+        }
         if (rose == null) return;
         rose.Tick();
         if (following && player && Ready && Time.time >= nextFollowCheck)
