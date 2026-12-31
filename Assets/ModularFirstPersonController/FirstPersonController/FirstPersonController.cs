@@ -38,6 +38,86 @@ public class FirstPersonController : MonoBehaviour
     // Internal Variables
     private float yaw = 0.0f;
     private float pitch = 0.0f;
+
+    [Min(0.1f)] public float cameraRecoilResponse = 16f;
+    private Vector2 pendingCameraRecoil;
+
+    [Header("Jump and Landing Camera Motion")]
+    public bool enableJumpLandingShake = true;
+    [Min(0f)] public float jumpShakeStrength = 1f;
+    [Min(0f)] public float landingShakeStrength = 1f;
+    private float cameraShakeOffset, cameraShakeVelocity;
+    private float cameraShakePitch, cameraShakePitchVelocity;
+    private Vector3 lastCameraShakeOffset;
+    private bool shakeWasAirborne;
+    private float shakeAirTime, shakeFallSpeed;
+
+    void AddMovementCameraImpulse(float verticalImpulse, float pitchImpulse)
+    {
+        if (!enableJumpLandingShake) return;
+        cameraShakeVelocity += verticalImpulse;
+        cameraShakePitchVelocity += pitchImpulse;
+    }
+
+    // Critically damped spring: smooth at different frame rates and settles without drifting.
+    static void AdvanceCameraSpring(ref float position, ref float velocity, float response, float dt)
+    {
+        float term = velocity + response * position;
+        float decay = Mathf.Exp(-response * dt);
+        position = (position + term * dt) * decay;
+        velocity = (velocity - response * term * dt) * decay;
+    }
+
+    void UpdateMovementCameraShake(float dt)
+    {
+        if (!playerCamera) return;
+        playerCamera.transform.localPosition -= lastCameraShakeOffset;
+        if (!enableJumpLandingShake)
+        {
+            cameraShakeOffset = cameraShakeVelocity = cameraShakePitch = cameraShakePitchVelocity = 0f;
+        }
+        AdvanceCameraSpring(ref cameraShakeOffset, ref cameraShakeVelocity, 15f, dt);
+        AdvanceCameraSpring(ref cameraShakePitch, ref cameraShakePitchVelocity, 16f, dt);
+        lastCameraShakeOffset = Vector3.up * cameraShakeOffset;
+        playerCamera.transform.localPosition += lastCameraShakeOffset;
+    }
+
+    void TrackLandingCameraShake(float dt)
+    {
+        if (!rb) return;
+        float verticalSpeed = rb.linearVelocity.y;
+        if (!isGrounded || verticalSpeed > 0.5f) shakeWasAirborne = true;
+        if (!shakeWasAirborne) return;
+        shakeAirTime += dt;
+        shakeFallSpeed = Mathf.Max(shakeFallSpeed, -verticalSpeed);
+        if (isGrounded && verticalSpeed > -0.35f && verticalSpeed <= 0.5f && shakeAirTime >= 0.12f)
+        {
+            if (shakeFallSpeed > 1.2f)
+            {
+                float impact = Mathf.Clamp01(shakeFallSpeed / 8f) * Mathf.Max(0f, landingShakeStrength);
+                AddMovementCameraImpulse(-0.75f * impact, 32f * impact);
+            }
+            shakeWasAirborne = false;
+            shakeAirTime = shakeFallSpeed = 0f;
+        }
+    }
+
+    private void OnDisable()
+    {
+        if (playerCamera) playerCamera.transform.localPosition -= lastCameraShakeOffset;
+        lastCameraShakeOffset = Vector3.zero;
+        cameraShakeOffset = cameraShakeVelocity = cameraShakePitch = cameraShakePitchVelocity = 0f;
+        shakeWasAirborne = false;
+        shakeAirTime = shakeFallSpeed = 0f;
+    }
+
+    // Queue recoil so shots blend into mouse look over several frames.
+    public void AddCameraRecoil(float verticalKick, float horizontalKick)
+    {
+        if (!cameraCanMove || InspectingWeapon || !playerCamera) return;
+        pendingCameraRecoil += new Vector2(-Mathf.Abs(verticalKick),
+            Random.Range(-Mathf.Abs(horizontalKick), Mathf.Abs(horizontalKick)));
+    }
     private Image crosshairObject;
 
     #region Camera Zoom Variables
@@ -89,6 +169,7 @@ public class FirstPersonController : MonoBehaviour
     // Internal Variables
     private CanvasGroup sprintBarCG;
     private bool isSprinting = false;
+    private float sprintAnimationElapsed;
     private float sprintRemaining;
     private float sprintBarWidth;
     private float sprintBarHeight;
@@ -163,12 +244,12 @@ public class FirstPersonController : MonoBehaviour
             Cursor.lockState = CursorLockMode.Locked;
         }
 
-        if(crosshair)
+        if(crosshair && crosshairObject)
         {
             crosshairObject.sprite = crosshairImage;
             crosshairObject.color = crosshairColor;
         }
-        else
+        else if (crosshairObject)
         {
             crosshairObject.gameObject.SetActive(false);
         }
@@ -177,7 +258,7 @@ public class FirstPersonController : MonoBehaviour
 
         sprintBarCG = GetComponentInChildren<CanvasGroup>();
 
-        if(useSprintBar)
+        if(useSprintBar && sprintBarBG && sprintBar)
         {
             sprintBarBG.gameObject.SetActive(true);
             sprintBar.gameObject.SetActive(true);
@@ -191,15 +272,15 @@ public class FirstPersonController : MonoBehaviour
             sprintBarBG.rectTransform.sizeDelta = new Vector3(sprintBarWidth, sprintBarHeight, 0f);
             sprintBar.rectTransform.sizeDelta = new Vector3(sprintBarWidth - 2, sprintBarHeight - 2, 0f);
 
-            if(hideBarWhenFull)
+            if(hideBarWhenFull && sprintBarCG)
             {
                 sprintBarCG.alpha = 0;
             }
         }
         else
         {
-            sprintBarBG.gameObject.SetActive(false);
-            sprintBar.gameObject.SetActive(false);
+            if (sprintBarBG) sprintBarBG.gameObject.SetActive(false);
+            if (sprintBar) sprintBar.gameObject.SetActive(false);
         }
 
         #endregion
@@ -217,10 +298,16 @@ public class FirstPersonController : MonoBehaviour
         // }
         #region Camera
 
+        UpdateMovementCameraShake(Time.deltaTime);
+
         // Control camera movement
         if(cameraCanMove && !InspectingWeapon)
         {
-            yaw = transform.localEulerAngles.y + Input.GetAxis("Mouse X") * mouseSensitivity;
+            float recoilFraction = 1f - Mathf.Exp(-Mathf.Max(0.1f, cameraRecoilResponse) * Time.deltaTime);
+            Vector2 recoilStep = pendingCameraRecoil * recoilFraction;
+            pendingCameraRecoil -= recoilStep;
+            pitch += recoilStep.x;
+            yaw = transform.localEulerAngles.y + Input.GetAxis("Mouse X") * mouseSensitivity + recoilStep.y;
 
             if (!invertCamera)
             {
@@ -236,7 +323,11 @@ public class FirstPersonController : MonoBehaviour
             pitch = Mathf.Clamp(pitch, -maxLookAngle, maxLookAngle);
 
             transform.localEulerAngles = new Vector3(0, yaw, 0);
-            playerCamera.transform.localEulerAngles = new Vector3(pitch, 0, 0);
+            playerCamera.transform.localEulerAngles = new Vector3(pitch + cameraShakePitch, 0, 0);
+        }
+        else
+        {
+            pendingCameraRecoil = Vector2.zero;
         }
 
         #region Camera Zoom
@@ -294,18 +385,32 @@ public class FirstPersonController : MonoBehaviour
 
         #region Sprint
 
-        if(isWalking){
-            GetComponentInChildren<GunAnimationController>().Walking();
-        }
-        else if (!isWalking){
-            GetComponentInChildren<GunAnimationController>().Idling();
-        }
+        Vector3 sprintVelocity = rb ? rb.linearVelocity : Vector3.zero;
+        bool makingSprintProgress = sprintVelocity.x * sprintVelocity.x + sprintVelocity.z * sprintVelocity.z > 0.04f;
+        bool canAnimateSprint = isGrounded && sprintVelocity.y <= 0.5f && makingSprintProgress;
+        if (!isSprinting) sprintAnimationElapsed = 0f;
+        else if (canAnimateSprint) sprintAnimationElapsed += Time.deltaTime;
 
-        if(isSprinting){
-            GetComponentInChildren<GunAnimationController>().Sprinting();
+        var weaponManager = GetComponentInChildren<WeaponManager>();
+        var weapon = weaponManager ? weaponManager.CurrentWeapon : null;
+        if (weapon && weapon.animator)
+        {
+            bool jogging = isSprinting && weapon.SupportsJogAnimation && sprintAnimationElapsed < weapon.jogBeforeSprintDuration;
+            weapon.SetJogAnimation(jogging);
+            weapon.animator.SetBool("Sprint", isSprinting && !jogging);
+            weapon.animator.SetBool("Idle", !isSprinting);
+            // Pause only the locomotion state, leaving shoot and equip transitions responsive.
+            weapon.SetSprintAnimationPlayback(!isSprinting || canAnimateSprint);
         }
-        else if (!isSprinting){
-            GetComponentInChildren<GunAnimationController>().Idling();
+        else if (!weaponManager)
+        {
+            var gunAnimation = GetComponentInChildren<GunAnimationController>();
+            if (gunAnimation && gunAnimation.animator)
+            {
+                if (isSprinting) gunAnimation.Sprinting();
+                else if (isWalking) gunAnimation.Walking();
+                else gunAnimation.Idling();
+            }
         }
 
         if(enableSprint)
@@ -348,7 +453,7 @@ public class FirstPersonController : MonoBehaviour
             }
 
             // Handles sprintBar 
-            if(useSprintBar && !unlimitedSprint)
+            if(useSprintBar && sprintBar && !unlimitedSprint)
             {
                 float sprintRemainingPercent = sprintRemaining / sprintDuration;
                 sprintBar.transform.localScale = new Vector3(sprintRemainingPercent, 1f, 1f);
@@ -401,6 +506,7 @@ public class FirstPersonController : MonoBehaviour
         #endregion
 
         CheckGround();
+        TrackLandingCameraShake(Time.deltaTime);
 
         if (enableHeadBob || bobWeight > 0f)
         {
@@ -427,7 +533,7 @@ public class FirstPersonController : MonoBehaviour
 
             // Checks if player is walking and isGrounded
             // Will allow head bob
-            if (targetVelocity.x != 0 || targetVelocity.z != 0 && isGrounded)
+            if (targetVelocity.sqrMagnitude > 0.0001f && isGrounded)
             {
                 isWalking = true;
             }
@@ -437,8 +543,9 @@ public class FirstPersonController : MonoBehaviour
             }
 
             // All movement calculations while sprint is active
-            if (enableSprint && Input.GetKey(sprintKey) && sprintRemaining > 0f && !isSprintCooldown)
+            if (enableSprint && Input.GetKey(sprintKey) && (unlimitedSprint || sprintRemaining > 0f) && !isSprintCooldown)
             {
+                bool hasMovementInput = targetVelocity.sqrMagnitude > 0.0001f;
                 targetVelocity = transform.TransformDirection(targetVelocity) * sprintSpeed;
 
                 // Apply a force that attempts to reach our target velocity
@@ -448,9 +555,8 @@ public class FirstPersonController : MonoBehaviour
                 velocityChange.z = Mathf.Clamp(velocityChange.z, -maxVelocityChange, maxVelocityChange);
                 velocityChange.y = 0;
 
-                // Player is only moving when valocity change != 0
-                // Makes sure fov change only happens during movement
-                if (velocityChange.x != 0 || velocityChange.z != 0 && isWalking)
+                // Velocity correction approaches zero at full speed; movement input is stable.
+                if (hasMovementInput)
                 {
                     isSprinting = true;
 
@@ -459,7 +565,7 @@ public class FirstPersonController : MonoBehaviour
                         Crouch();
                     }
                     
-                    if (hideBarWhenFull && !unlimitedSprint)
+                    if (hideBarWhenFull && !unlimitedSprint && sprintBarCG)
                     {
                         sprintBarCG.alpha += 5 * Time.deltaTime;
                     }
@@ -475,7 +581,7 @@ public class FirstPersonController : MonoBehaviour
             {
                 isSprinting = false;
 
-                if (hideBarWhenFull && sprintRemaining == sprintDuration)
+                if (hideBarWhenFull && sprintBarCG && sprintRemaining == sprintDuration)
                 {
                     sprintBarCG.alpha -= 3 * Time.deltaTime;
                 }
@@ -491,6 +597,11 @@ public class FirstPersonController : MonoBehaviour
 
                 rb.AddForce(velocityChange, ForceMode.VelocityChange);
             }
+        }
+        else
+        {
+            isWalking = false;
+            isSprinting = false;
         }
 
         #endregion
@@ -525,6 +636,9 @@ public class FirstPersonController : MonoBehaviour
         {
             rb.AddForce(0f, jumpPower, 0f, ForceMode.Impulse);
             isGrounded = false;
+            shakeWasAirborne = true;
+            shakeAirTime = shakeFallSpeed = 0f;
+            AddMovementCameraImpulse(0.35f * Mathf.Max(0f, jumpShakeStrength), -14f * Mathf.Max(0f, jumpShakeStrength));
         }
 
         // When crouched and using toggle system, will uncrouch for a jump
@@ -657,6 +771,7 @@ public class FirstPersonController : MonoBehaviour
         GUI.enabled = fpc.cameraCanMove;
         fpc.invertCamera = EditorGUILayout.ToggleLeft(new GUIContent("Invert Camera Rotation", "Inverts the up and down movement of the camera."), fpc.invertCamera);
         fpc.mouseSensitivity = EditorGUILayout.Slider(new GUIContent("Look Sensitivity", "Determines how sensitive the mouse movement is."), fpc.mouseSensitivity, .1f, 10f);
+        fpc.cameraRecoilResponse = EditorGUILayout.Slider(new GUIContent("Camera Recoil Response", "How quickly each shot's camera kick is applied. Lower values feel smoother."), fpc.cameraRecoilResponse, 2f, 40f);
         fpc.maxLookAngle = EditorGUILayout.Slider(new GUIContent("Max Look Angle", "Determines the max and min angle the player camera is able to look."), fpc.maxLookAngle, 40, 90);
         GUI.enabled = true;
 
@@ -778,6 +893,12 @@ public class FirstPersonController : MonoBehaviour
         fpc.jumpKey = (KeyCode)EditorGUILayout.EnumPopup(new GUIContent("Jump Key", "Determines what key is used to jump."), fpc.jumpKey);
         fpc.jumpPower = EditorGUILayout.Slider(new GUIContent("Jump Power", "Determines how high the player will jump."), fpc.jumpPower, .1f, 20f);
         GUI.enabled = true;
+        fpc.enableJumpLandingShake = EditorGUILayout.ToggleLeft(new GUIContent("Jump and Landing Camera Shake"), fpc.enableJumpLandingShake);
+        if (fpc.enableJumpLandingShake)
+        {
+            fpc.jumpShakeStrength = EditorGUILayout.Slider("Jump Shake Strength", fpc.jumpShakeStrength, 0f, 3f);
+            fpc.landingShakeStrength = EditorGUILayout.Slider("Landing Shake Strength", fpc.landingShakeStrength, 0f, 3f);
+        }
 
         EditorGUILayout.Space();
 

@@ -22,7 +22,10 @@ public class Health : MonoBehaviour
     {
         if(health <= 0){
             Debug.Log("I'm ded");
-            source.PlayOneShot(killSound);
+            var manager = GetComponentInChildren<WeaponManager>(true);
+            if (!manager) manager = GetComponentInParent<WeaponManager>();
+            if (manager) manager.DropKit();
+            if (source && killSound) source.PlayOneShot(killSound);
             Destroy(this.gameObject);
         }
     }
@@ -40,7 +43,7 @@ public class Health : MonoBehaviour
             if(shieldHealth <= 0){
                 hasShield = false;
                 print("shield destroyed");
-                source.PlayOneShot(shieldBreak);
+                if (source && shieldBreak) source.PlayOneShot(shieldBreak);
             }
         }
     }

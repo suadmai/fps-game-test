@@ -20,6 +20,7 @@ public class GunAnimationController : MonoBehaviour
 
     public void Walking(){
         animator.SetBool("Walk", true);
+        animator.SetBool("Sprint", false);
         animator.SetBool("Idle", false);
     }
 

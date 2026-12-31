@@ -1,0 +1,29 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: eef476bcc48f140c8a66b7f900a3b280, type: 3}
+  m_Name: NitronWeaponData
+  m_EditorClassIdentifier: Assembly-CSharp::WeaponData
+  initialFireMode: 0
+  canCycleFireMode: 0
+  burstRounds: 3
+  shotsPerSecond: 10
+  magazineSize: 30
+  startingReserve: 90
+  damage: 33.5
+  projectilePrefab: {fileID: 7849222735192035673, guid: af988957aba7db346bf9b513fcff448c, type: 3}
+  impactPrefab: {fileID: 2715575290860740090, guid: 5c4bc6de0a252f24faeb5ae88beb01f0, type: 3}
+  projectileForce: 5000
+  projectileLifetime: 5
+  weight: 4
+  recoil: {x: -3, y: -0.5, z: 1}
+  cameraRecoil: {x: 1, y: 0.25}
+  fireSound: {fileID: 8300000, guid: 7bca0b2e70f915e4b8ba6ae942bcf732, type: 3}

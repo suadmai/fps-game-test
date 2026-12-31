@@ -136,6 +136,7 @@ public class Aiming : MonoBehaviour
 
     Rigidbody body;
     FirstPersonController player;
+    WeaponController weaponController;
     Vector3 basePosition;
     Quaternion baseRotation;
     float landing, phase, stride, lift, impact, fallSpeed, airTime, hipWeight;
@@ -150,6 +151,8 @@ public class Aiming : MonoBehaviour
             initialRotation = baseRotation;
 
         player = GetComponentInParent<FirstPersonController>();
+        weaponController = GetComponentInChildren<WeaponController>(true);
+        if (!weaponController) weaponController = GetComponentInParent<WeaponController>();
         if (player) body = player.GetComponent<Rigidbody>();
         if (body)
         {
@@ -201,7 +204,8 @@ public class Aiming : MonoBehaviour
 
         float blend = 1f - Mathf.Exp(-14f * dt);
         hipWeight = Mathf.MoveTowards(hipWeight, aiming ? 0f : 1f, dt * 10f);
-        stride = Mathf.Lerp(stride, airborne ? 0f : pace, blend);
+        bool suppressRunningBob = player.GetSprint() && weaponController && !weaponController.runningBob;
+        stride = Mathf.Lerp(stride, airborne || suppressRunningBob ? 0f : pace, blend);
         phase = (phase + stride * 6.6f * dt) % (2f * Mathf.PI);
         float side = Mathf.Sin(phase) * stride;
         float step = Mathf.Sin(2f * phase) * stride;
