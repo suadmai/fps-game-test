@@ -19,6 +19,7 @@ public class SpiderTankIK : MonoBehaviour
     [Min(0)] public float lift = 1.4f;
     [Header("Play Mode controls")]
     [Min(0)] public float moveSpeed = 2.8f;
+    [Range(0, 60)] public float turnSpeed = 32f;
     [Header("Suspension")]
     [Min(2)] public float rideHeight = 7.28f;
     [Range(0, 30)] public float maxTilt = 21;
@@ -29,7 +30,21 @@ public class SpiderTankIK : MonoBehaviour
     float phase;
     bool initialized;
     Quaternion heading;
+    Quaternion stepHeading;
+    float swingDuration;
     Vector3 velocity;
+    SpiderPilot pilot;
+    bool parked;
+    float suspension = 1;
+
+    public void SetPilot(SpiderPilot owner, bool driving)
+    {
+        pilot = owner;
+        parked = !driving;
+        velocity = Vector3.zero;
+        stepHeading = heading;
+        if (!initialized && parked) suspension = 0;
+    }
 
     void OnEnable()
     {
@@ -42,6 +57,12 @@ public class SpiderTankIK : MonoBehaviour
     void Update()
     {
         if (!Application.IsPlaying(gameObject)) return;
+        suspension = Mathf.MoveTowards(suspension, parked ? 0 : 1, Time.deltaTime * .75f);
+        if (parked || suspension < 1)
+        {
+            Pose(Time.deltaTime,true);
+            return;
+        }
         float x = (Input.GetKey(KeyCode.D) ? 1 : 0) - (Input.GetKey(KeyCode.A) ? 1 : 0);
         float y = (Input.GetKey(KeyCode.W) ? 1 : 0) - (Input.GetKey(KeyCode.S) ? 1 : 0);
         var camera = Camera.main;
@@ -52,23 +73,43 @@ public class SpiderTankIK : MonoBehaviour
     {
         Vector3 right = Vector3.ProjectOnPlane(view ? view.right : heading * Vector3.right, Vector3.up).normalized;
         Vector3 forward = Vector3.Cross(right, Vector3.up);
+        float tick = Mathf.Min(dt, .1f);
+        var desired = Quaternion.LookRotation(forward);
+        var previous = heading;
+        heading = Quaternion.RotateTowards(heading, desired, turnSpeed * tick);
+        if (heading != previous && !CanEnter(transform.position))
+            heading = previous;
+
+        // Lead the next footfall through the turn, without moving planted feet.
+        stepHeading = heading == previous ? heading :
+            Quaternion.RotateTowards(heading, desired, turnSpeed * Mathf.Min(duration, .16f));
         velocity = Vector3.ClampMagnitude(right * input.x + forward * input.y, 1f) * moveSpeed;
         // Reject tall obstacles before the outermost leg reaches them.
-        Vector3 delta = velocity * Mathf.Min(dt, .1f);
-        if (delta.sqrMagnitude > 0 && CanEnter(transform.position + delta))
+        Vector3 delta = velocity * tick;
+        if (delta.sqrMagnitude > 0 && CanEnter(transform.position + delta, velocity, tick))
             transform.position += delta;
         else velocity = Vector3.zero;
         Pose(dt, true);
     }
 
-    bool CanEnter(Vector3 position)
+    bool CanEnter(Vector3 position, Vector3 push = default, float dt = 0)
     {
         int count = Physics.OverlapBoxNonAlloc(position + Vector3.up * 6, new Vector3(20.5f, 2, 16.5f),
             overlaps, heading, ground, QueryTriggerInteraction.Ignore);
         for (int i = 0; i < count; i++)
-            if (!overlaps[i].transform.IsChildOf(transform)) return false;
+        {
+            var obstacle = overlaps[i];
+            if (obstacle.transform.IsChildOf(transform)) continue;
+            if (push.sqrMagnitude > 0 && obstacle.TryGetComponent(out BreakableConifer tree))
+            {
+                var toward = obstacle.transform.position - transform.position;
+                toward.y = 0;
+                if (Vector3.Dot(push,toward) > 0 && !tree.Blocks(push.normalized,dt)) continue;
+            }
+            return false;
+        }
         foreach (var leg in legs)
-            if (!Contact(position, leg, out _)) return false;
+            if (!Contact(position, heading, leg, out _)) return false;
         return true;
     }
 
@@ -85,17 +126,19 @@ public class SpiderTankIK : MonoBehaviour
             hits, rotation, 2 * height, ground, QueryTriggerInteraction.Ignore);
         float nearest = float.PositiveInfinity;
         for (int i = 0; i < count; i++)
-            if (hits[i].distance < nearest && !hits[i].transform.IsChildOf(transform))
+            if (hits[i].distance < nearest && !hits[i].transform.IsChildOf(transform)
+                && (!pilot || !hits[i].transform.IsChildOf(pilot.player.transform))
+                && (!hits[i].collider.TryGetComponent<BreakableConifer>(out var trunk) || trunk.Fallen))
                 nearest = hits[i].distance;
         return center.y + height - nearest;
     }
 
-    bool Contact(Vector3 body, Leg leg, out Vector3 point)
+    bool Contact(Vector3 body, Quaternion bearing, Leg leg, out Vector3 point)
     {
         // Leave extension in reserve for the planted leg while its opposite set swings.
         var stance = Vector3.Lerp(leg.hip.localPosition, leg.rest, .94f);
-        point = body + heading * new Vector3(stance.x, 0, stance.z);
-        point.y = Surface(point, new Vector3(1.13f, .03f, 1.13f), heading) - .025f;
+        point = body + bearing * new Vector3(stance.x, 0, stance.z);
+        point.y = Surface(point, new Vector3(1.13f, .03f, 1.13f), bearing) - .025f;
         return float.IsFinite(point.y) && point.y < body.y + 3;
     }
 
@@ -113,7 +156,7 @@ public class SpiderTankIK : MonoBehaviour
             var leg = legs[i];
             if (!leg.hip || !leg.knee || !leg.ankle || !leg.tip) return;
             if (moving >= 0) continue;
-            if (!Contact(transform.position, leg, out Vector3 target))
+            if (!Contact(transform.position, heading, leg, out Vector3 target))
                 target = initialized ? leg.foot : transform.position + heading * leg.rest;
             if (!initialized || !walking) leg.foot = leg.support = target;
             leg.goal = target;
@@ -125,11 +168,12 @@ public class SpiderTankIK : MonoBehaviour
         {
             moving = requested;
             phase = 0;
+            swingDuration = stepHeading == heading ? duration : Mathf.Min(duration, .16f);
             for (int i = moving; i < legs.Length; i += 2)
             {
                 var leg = legs[i];
                 leg.start = leg.foot;
-                if (Contact(transform.position + velocity * duration, leg, out var predicted))
+                if (Contact(transform.position + velocity * swingDuration, stepHeading, leg, out var predicted))
                     leg.goal = predicted;
                 Vector3 extent = (leg.goal - leg.start) * .5f;
                 float top = Surface(leg.start + extent,
@@ -137,7 +181,7 @@ public class SpiderTankIK : MonoBehaviour
                 leg.apex = Mathf.Max(top, Mathf.Max(leg.start.y, leg.goal.y)) + lift;
             }
         }
-        phase = Mathf.Clamp01(phase + dt / Mathf.Max(.01f, duration));
+        phase = Mathf.Clamp01(phase + dt / Mathf.Max(.01f, swingDuration));
         if (moving >= 0)
         {
             for (int i = moving; i < legs.Length; i += 2)
@@ -177,11 +221,21 @@ public class SpiderTankIK : MonoBehaviour
         var tilt = Quaternion.RotateTowards(Quaternion.identity,
             Quaternion.FromToRotation(Vector3.up, normal), maxTilt);
         float blend = initialized ? 1 - Mathf.Exp(-response * dt) : 1;
-        var rotation = Quaternion.Slerp(transform.rotation, tilt * heading, blend);
+        // Smooth suspension independently so yaw stays aligned even on a side slope.
+        Vector3 up = Vector3.Slerp(transform.up, tilt * Vector3.up, blend);
+        var rotation = Quaternion.LookRotation(Vector3.Cross(heading * Vector3.right, up), up);
         // Enclose hull, neck and head, including their overhang when pitched.
         var offset = rotation * new Vector3(0, 0, 3.9f);
         float clearance = Surface(pos + offset, new Vector3(5.1f, 1.85f, 11.6f), rotation) - offset.y;
-        pos.y = Mathf.Max(clearance, Mathf.Lerp(pos.y, height, blend));
+        if (suspension < 1)
+        {
+            // Sweep the actual underside instead of the wider driving envelope.
+            var nose = rotation * (Vector3.forward * 11);
+            float floor = Mathf.Max(Surface(pos,new Vector3(5,1.5f,7.5f),rotation),
+                Surface(pos+nose,new Vector3(2.5f,1.5f,2.5f),rotation)-nose.y);
+            pos.y = Mathf.SmoothStep(floor+.025f,Mathf.Max(clearance,height),suspension);
+        }
+        else pos.y = Mathf.Max(clearance, Mathf.Lerp(pos.y, height, blend));
         transform.SetPositionAndRotation(pos, rotation);
     }
 

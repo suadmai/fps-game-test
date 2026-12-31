@@ -60,8 +60,9 @@ public sealed class SpiderOrbitCamera : MonoBehaviour
         for (int i = 0; i < trees; i++)
         {
             if (!(hits[i].collider is CapsuleCollider) || hits[i].transform.IsChildOf(target)) continue;
-            if (hits[i].collider.TryGetComponent(out MeshRenderer trunk) && !trunk.forceRenderingOff)
+            foreach (var trunk in hits[i].collider.GetComponentsInChildren<Renderer>())
             {
+                if (trunk.forceRenderingOff) continue;
                 trunk.forceRenderingOff = true;
                 hidden.Add(trunk);
             }
